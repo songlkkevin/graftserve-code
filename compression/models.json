@@ -1,0 +1,210 @@
+{
+  "qwen3": {
+    "qwen3": {
+      "repo": "Qwen/Qwen3-8B",
+      "revision": "b968826d9c46dd6066d109eabc6255188de91218",
+      "shards": {
+        "model-00001-of-00005.safetensors": {
+          "size": 3996250744,
+          "sha256": "31d6a825ae35f11fb85b195b4c42c146c051e446433125a215336abdf95cbf5f"
+        },
+        "model-00002-of-00005.safetensors": {
+          "size": 3993160032,
+          "sha256": "5991236cea6fe21f3d43cab0f0e84448734fbbe0789816202989f2ddc9d18282"
+        },
+        "model-00003-of-00005.safetensors": {
+          "size": 3959604768,
+          "sha256": "c5185c4794be2d8a9784d5753c9922db38df478ce11f9ed0b415b7304d896836"
+        },
+        "model-00004-of-00005.safetensors": {
+          "size": 3187841392,
+          "sha256": "b5ee7de71fbf17db3d5704e0c8f2bc7d005ca9e1d7ca2aeb19827b0cfcaa917a"
+        },
+        "model-00005-of-00005.safetensors": {
+          "size": 1244659840,
+          "sha256": "20c2d6366ab85c90786ccdd829cd2b9e7d30ef3b2ebbb998280e7e4014b542ff"
+        }
+      }
+    },
+    "qwen3-dolci": {
+      "repo": "EleutherAI/qwen3-8b-djinnsdf-dolci",
+      "revision": "1da40ca2782e9ed8df0fae08235b27831a87075b",
+      "shards": {
+        "model.safetensors": {
+          "size": 16381517208,
+          "sha256": "a0abd0c7c121c50489c1654eb5ddafba56545515f81efeb29c4afa9e15e3d9d7"
+        }
+      }
+    },
+    "qwen3-guard": {
+      "repo": "Qwen/Qwen3Guard-Gen-8B",
+      "revision": "4505cb1a6f1864f21f8b27f7daf1b9a1aab6edbb",
+      "shards": {
+        "model-00001-of-00005.safetensors": {
+          "size": 3996250744,
+          "sha256": "017fbd70389fd873bbd89f1b833fe867aa09fcd87438dd35d556a7a8b403b8ea"
+        },
+        "model-00002-of-00005.safetensors": {
+          "size": 3993160032,
+          "sha256": "497581027655f3188e40f221d4130a8659c1ebd2191f898500210d69594cc712"
+        },
+        "model-00003-of-00005.safetensors": {
+          "size": 3959604768,
+          "sha256": "c5b6112c09d0c89924d98be42a18887d516e1cce92ca537d20dc48ed9a0e29f2"
+        },
+        "model-00004-of-00005.safetensors": {
+          "size": 3187841392,
+          "sha256": "ea7cf87db6e61d88c0476dffac16a2c15b99015866ae0e5e733b28ccf756e5c3"
+        },
+        "model-00005-of-00005.safetensors": {
+          "size": 1244659840,
+          "sha256": "048a9615fa462914b5028b0e68256176feeee525235d194a6d9985c4973eb8c1"
+        }
+      }
+    },
+    "qwen3-agent": {
+      "repo": "open-thoughts/OpenThinkerAgent-8B-ColdStartSFTForRL",
+      "revision": "5f497cf74a99f67265ef41a4a91698b3e505c660",
+      "shards": {
+        "model-00001-of-00004.safetensors": {
+          "size": 4902257696,
+          "sha256": "7dc0825125b5f45236c5c8bbaa6099ae240a4352b90a40aedeaa6472ac26605d"
+        },
+        "model-00002-of-00004.safetensors": {
+          "size": 4915960368,
+          "sha256": "7714b9f0819e56ae332055a0eac63ab92121190037070287844647fd389f5c25"
+        },
+        "model-00003-of-00004.safetensors": {
+          "size": 4983068496,
+          "sha256": "f233967d28701939f72a93143f3706b9e3b00b148de362996406fd11fc1d4e15"
+        },
+        "model-00004-of-00004.safetensors": {
+          "size": 1580230264,
+          "sha256": "fbec3907e04ab1b8ba2c813b9a76ba83478b16ac7138c397575bff3640dfd0e1"
+        }
+      }
+    },
+    "qwen3-shisa": {
+      "repo": "shisa-ai/shisa-v2.1-qwen3-8b",
+      "revision": "0b0fe7c76dac910510ccd04fc807fdbdbc2fc16e",
+      "shards": {
+        "model-00001-of-00004.safetensors": {
+          "size": 4902257696,
+          "sha256": "5eae6c82d6ddbef105c128eb1926c7e92d514615fd639509e299d0dd58b20c51"
+        },
+        "model-00002-of-00004.safetensors": {
+          "size": 4915960368,
+          "sha256": "ea84bc48869aac62721d36e1d31e7f69bb4a9e302f3ba2341fe39b9eb14e823e"
+        },
+        "model-00003-of-00004.safetensors": {
+          "size": 4983068496,
+          "sha256": "7a12345712945d42227a279a4ed4675696396cd8fc188685fb65efcb60f4385c"
+        },
+        "model-00004-of-00004.safetensors": {
+          "size": 1580230264,
+          "sha256": "074d451bd25f489a75bed34ac828c82ce317ddbcf1dcc934878d1a0c96752077"
+        }
+      }
+    }
+  },
+  "llama": {
+    "llama-instruct": {
+      "repo": "unsloth/Meta-Llama-3.1-8B-Instruct",
+      "revision": "a2856192dd7c25b842431f39c179a6c2c2f627d1",
+      "shards": {
+        "model-00001-of-00004.safetensors": {
+          "size": 4976698672,
+          "sha256": "2b1879f356aed350030bb40eb45ad362c89d9891096f79a3ab323d3ba5607668"
+        },
+        "model-00002-of-00004.safetensors": {
+          "size": 4999802720,
+          "sha256": "09d433f650646834a83c580877bd60c6d1f88f7755305c12576b5c7058f9af15"
+        },
+        "model-00003-of-00004.safetensors": {
+          "size": 4915916176,
+          "sha256": "fc1cdddd6bfa91128d6e94ee73d0ce62bfcdb7af29e978ddcab30c66ae9ea7fa"
+        },
+        "model-00004-of-00004.safetensors": {
+          "size": 1168138808,
+          "sha256": "92ecfe1a2414458b4821ac8c13cf8cb70aed66b5eea8dc5ad9eeb4ff309d6d7b"
+        }
+      }
+    },
+    "llama-guard": {
+      "repo": "jy622/Llama-Guard-3-8B",
+      "revision": "b88813d15a184dca3f1895c0a9410659d3edec65",
+      "shards": {
+        "model-00001-of-00004.safetensors": {
+          "size": 4976698672,
+          "sha256": "37aa666e38f27d6364c510bf68644cf146009f90ddfdd0e46264fd833fc735da"
+        },
+        "model-00002-of-00004.safetensors": {
+          "size": 4999802720,
+          "sha256": "4b169a796073335f6059927b2070edfcb506876b1afa862fcde0c8b538bf903f"
+        },
+        "model-00003-of-00004.safetensors": {
+          "size": 4915916176,
+          "sha256": "ac817adae76270f1a466cda70e1c360a780668534f7a22bce00ac4fe03135f4a"
+        },
+        "model-00004-of-00004.safetensors": {
+          "size": 1168138808,
+          "sha256": "ec748c5f2821d7eecb446922b7e75431108e43081c21fc0773212de09c19eaaa"
+        }
+      }
+    },
+    "llama-hermes": {
+      "repo": "NousResearch/Hermes-3-Llama-3.1-8B",
+      "revision": "896ea440e5a9e6070e3d8a2774daf2b481ab425b",
+      "shards": {
+        "model-00001-of-00004.safetensors": {
+          "size": 4976698672,
+          "sha256": "43eeed1bc0e0898d4525170720ab01a08f68c57df348f7af61adff9ffb6a96ff"
+        },
+        "model-00002-of-00004.safetensors": {
+          "size": 4999802720,
+          "sha256": "d280feac8890e1f8d8db6bf1000173cf5595a02b4257917699faf0730433adf7"
+        },
+        "model-00003-of-00004.safetensors": {
+          "size": 4915916176,
+          "sha256": "52ae38eb93ba324e7f6cdc0e23479c94312c39ac4e8f3fa4c76eab2d6cdb5447"
+        },
+        "model-00004-of-00004.safetensors": {
+          "size": 1168138808,
+          "sha256": "816677193102f06e05b51f3ad8f0a4b81b9e17b5486eddd82db1276237995020"
+        }
+      }
+    },
+    "llama-twin": {
+      "repo": "mlabonne/TwinLlama-3.1-8B",
+      "revision": "5b8c30c51e0641d36a2f9007c88425c93db0cb07",
+      "shards": {
+        "model-00001-of-00004.safetensors": {
+          "size": 4976698672,
+          "sha256": "e8a58a41c07a957b830992fcc6adeadf2bebf38075674048028a71c8333d2c38"
+        },
+        "model-00002-of-00004.safetensors": {
+          "size": 4999802720,
+          "sha256": "45e51b3ea224e7565b9d4ad640681506e873f3607cf6c45d42bc2cf24576e309"
+        },
+        "model-00003-of-00004.safetensors": {
+          "size": 4915916176,
+          "sha256": "bcce515ba853475a6015699f9f711f83c58aa4c06ba2dff06bc3b2abd2a815a9"
+        },
+        "model-00004-of-00004.safetensors": {
+          "size": 1168138808,
+          "sha256": "24fc700cd73e15d45798be07fa76eed7c6e8fdad0002b159778f1027c92f9e6b"
+        }
+      }
+    },
+    "llama-openscholar": {
+      "repo": "OpenSciLM/Llama-3.1_OpenScholar-8B",
+      "revision": "8f9c03066206880174d24f083dc46afa61a0c7a7",
+      "shards": {
+        "pytorch_model.bin": {
+          "size": 16060624390,
+          "sha256": "b6a517c767242bf9babfe9d150fb0d42bcf4c1b8f1f9f6f244243a872953dd99"
+        }
+      }
+    }
+  }
+}
