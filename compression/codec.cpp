@@ -1,5 +1,5 @@
 // Lossless BF16 deltas. Measure encoded bytes and verify each matrix in memory.
-#include <algorithm>
+#include "t2.hpp"
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -7,18 +7,7 @@
 #include <vector>
 
 namespace {
-using B = uint8_t;
-using W = uint16_t;
-using U = uint32_t;
-constexpr unsigned widths[][2]={{0,4},{0,8},{2,6},{4,8}};
-constexpr size_t tile=256;
-constexpr unsigned header=16;
-
-W ordered(W b) { return b&0x8000 ? W(~b) : W(b^0x8000); }
-W inverse(W u) { return u&0x8000 ? W(u^0x8000) : W(~u); }
-W zig(W d) { return W((d<<1) ^ (0u-(d>>15))); }
-W unzig(W z) { return W((z>>1) ^ (0u-(z&1))); }
-
+using namespace t2;
 // A byte count can overflow only at 256. Use an escape for 255 and 256.
 void count_put(B *&p, unsigned n) {
     *p++=B(std::min(n,255u));
@@ -84,10 +73,12 @@ void encode(const W *var, const W *codes, unsigned n, unsigned mode, B *&p) {
     std::memcpy(p,normal,w-normal); p+=w-normal;
 }
 
-bool decode(const W *base, const W *var, unsigned n, unsigned mode, const B *p, const B *end) {
+bool decode(const W *base, const W *var, unsigned n, unsigned mode, const B *p, const B *end, W *out=nullptr) {
+    if(end-p<33 || (p[32]==255 && end-p<34)) return false;
     const B *tags=p;
     p+=32;
     unsigned left=count_get(p);
+    if(left>n || size_t(end-p)<left*3) return false;
     const B *pos=p;
     p+=left*3;
     auto [u,v]=widths[mode];
@@ -96,7 +87,9 @@ bool decode(const W *base, const W *var, unsigned n, unsigned mode, const B *p, 
         W z;
         if(left && pos[0]==i) {
             --left;
-            if(W(pos[1] | (pos[2]<<8))!=var[i]) return false;
+            W raw=W(pos[1] | (pos[2]<<8));
+            if(out) out[i]=raw;
+            if(var && raw!=var[i]) return false;
             pos+=3;
             continue;
         }
@@ -105,12 +98,17 @@ bool decode(const W *base, const W *var, unsigned n, unsigned mode, const B *p, 
         if(bits<width) { if(p==end) return false; acc|=unsigned(*p++)<<bits; bits+=8; }
         z=W((acc&((1u<<width)-1))+(high?(1u<<u):0));
         acc>>=width; bits-=width;
-        if(inverse(W(ordered(base[i])+unzig(z)))!=var[i]) return false;
+        W restored=inverse(W(ordered(base[i])+unzig(z)));
+        if(out) out[i]=restored;
+        if(var && restored!=var[i]) return false;
     }
     return p==end && !left && !acc;
 }
 
-uint64_t c4(const W *a, const W *b, const std::vector<W>& z) {
+} // namespace
+
+namespace t2 {
+std::vector<B> pack_c4(const W *a, const W *b, const std::vector<W>& z) {
     Plan plan(z);
     const size_t n=z.size(), nt=(n+tile-1)/tile;
     // The bound includes the extended count and up to seven pad bits per tile.
@@ -132,46 +130,26 @@ uint64_t c4(const W *a, const W *b, const std::vector<W>& z) {
         if(!decode(a+j,b+j,std::min(tile,n-j),d[5],
                       d+get32(dir+4*i), d+get32(dir+4*(i+1)))) throw std::runtime_error("decode");
     }
-    return p-d;
+    buf.resize(p-d);
+    return buf;
 }
 
-constexpr U bits=11, scale=1u<<bits, initial=1u<<16;
-constexpr size_t states=64, chunk=512*states;
-
-struct Table {
-    U freq[256]={}, cdf[256]={}, lut[scale]={};
-    explicit Table(const std::vector<B> &src) {
-        uint64_t h[256]={};
-        for(B s:src) ++h[s];
-        U total=0, present=0, last=0;
-        for(U s=0;s<256;s++) if(h[s]) {
-            ++present;
-            last=s;
-            freq[s]=std::clamp(U(std::llround(double(h[s])*scale/src.size())),1u,scale-1);
-            total+=freq[s];
-        }
-        if(present==1) { freq[(last+1)&255]=1; ++total; }
-        while(total!=scale) {
-            bool add=total<scale;
-            double best=-1e30;
-            U index=0;
-            for(U s=0;s<256;s++) {
-                U f=freq[s];
-                if(!h[s] || (add ? f==scale-1 : f<=1)) continue;
-                double gain=add ? std::log2(double(f+1)/f) : -std::log2(double(f)/(f-1));
-                if(gain*h[s]>best) { best=gain*h[s]; index=s; }
-            }
-            if(add) { ++freq[index]; ++total; }
-            else { --freq[index]; --total; }
-        }
-        U start=0;
-        for(U s=0;s<256;s++) {
-            cdf[s]=start;
-            std::fill_n(lut+start,freq[s],s|(freq[s]<<8)|(start<<19));
-            start+=freq[s];
-        }
+bool unpack_c4(const W *root, size_t n, const B *data, size_t size, W *out) {
+    size_t nt=(n+tile-1)/tile;
+    size_t first=header+4*(nt+1);
+    if(size<first || get32(data)!=0x31584642 || data[4] || data[5]>=4 ||
+       get32(data+8)!=n || get32(data+12)!=nt || get32(data+header)!=first ||
+       get32(data+header+4*nt)!=size) return false;
+    for(size_t i=0;i<nt;++i) {
+        size_t begin=get32(data+header+4*i), end=get32(data+header+4*i+4);
+        if(begin>end || end>size || !decode(root+i*tile,nullptr,std::min(tile,n-i*tile),
+           data[5],data+begin,data+end,out+i*tile)) return false;
     }
-};
+    return true;
+}
+} // namespace t2
+
+namespace {
 
 // Serialize the words for each independent chunk in reverse decode order.
 // Check every symbol, final state and stream boundary, then reuse the buffer.
@@ -226,7 +204,7 @@ extern "C" int measure(const W *a, const W *b, size_t n, uint64_t *sizes) {
                 hi[i]=B(z[i]>>8);
                 lo[i]=B(z[i]);
             }
-            sizes[1]=c4(a,b,z);
+            sizes[1]=pack_c4(a,b,z).size();
         }
         sizes[0]=rans(hi)+rans(lo);
         for(size_t i=0;i<n;i++) {
