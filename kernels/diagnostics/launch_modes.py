@@ -14,7 +14,7 @@ import time
 
 from layers import LAYERS
 from metrics import case, summary
-from r12_report import write
+from report_common import check_sizes, reference_data, write
 from subset_report import validate_panel
 from subset_suite import options
 
@@ -117,8 +117,6 @@ def bench():
 
 
 def report(reference, paths):
-    from joint_report import check_sizes, reference_data
-
     ref = reference_data(reference)
     config, seen = None, set()
     for path in paths:

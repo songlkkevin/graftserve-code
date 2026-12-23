@@ -37,7 +37,7 @@ def options(argv=None):
     mode.add_argument('--projections', choices=GROUPS, nargs='+', default=list(GROUPS))
     mode.add_argument('--stack', action='store_true', help='Capture four independent projections in one graph')
     parser.add_argument('--rotate', action='store_true', help='Cycle middle, first and last layers')
-    parser.add_argument('--controls', action='store_true', help='Add Direct12, old separated path and v8 for K=5')
+    parser.add_argument('--controls', action='store_true', help='Add independent Direct12 and, for K=5, fixed Joint')
     parser.add_argument('--counters', action='store_true', help='NVTX-labelled invocations instead of events')
     parser.add_argument('--app-replay', action='store_true',
                         help='Allow Nsight Compute to repeat this profiling command in the same directory')

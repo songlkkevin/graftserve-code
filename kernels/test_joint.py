@@ -21,7 +21,7 @@ class JointLayoutTest(unittest.TestCase):
                 validate_seed_coverage(mode, [baseline, other])
 
     def test_physical_rate_uses_profiled_duration(self):
-        from joint_report import hardware_rates
+        from report_common import hardware_rates
         fused = dict(method='joint', dram_read=620000000, dram_write=4000000,
                      profile_ns=200000, p50_us=1.)
         dense = dict(method='cublas', dram_read=790000000, dram_write=10000000,
@@ -176,7 +176,7 @@ class JointLayoutTest(unittest.TestCase):
             opts = bench_options(args + ['--family', family])
             self.assertEqual(opts.cases, ['01234:1'])
             self.assertEqual(case(opts.cases[0]), ([0, 1, 2, 3, 4], [1]*5))
-        self.assertEqual(bench_options([]).cases, ['1234:1'])
+        self.assertEqual(bench_options([]).cases, ['01234:1'])
         selections = ['01234:8,1,1,1,1', '1234:1']
         self.assertEqual(bench_options(args + ['--cases', *selections]).cases, selections)
 
@@ -184,7 +184,7 @@ class JointLayoutTest(unittest.TestCase):
         args = ['--joint', '--root', 'r12', '--methods', 'u8s']
         a = bench_options(args+['--controls', '--rotate', '--cases', '1234:1', '43021:1,2,1,3,8'])
         self.assertTrue(a.joint and a.controls and a.rotate)
-        self.assertFalse(bench_options([]).joint)
+        self.assertTrue(bench_options([]).joint)
         for family in ('qwen3', 'llama'):
             for projection in ('gate_up', 'qkv', 'o', 'down'):
                 b = bench_options(args+['--family', family, '--projection', projection])
@@ -222,6 +222,13 @@ class JointLayoutTest(unittest.TestCase):
         meta = dict(joint=dict(exact_weights=5, resident=594000000),
                     u8s=dict(root=154000000, streams=[110000000]*4))
         validate_group([new, dense], meta, 42, 3, False)
+        controls = dict(meta, direct12=dict(root=154000000, streams=[155000000]*4))
+        _, active = budget(24576, 4096, [1]*4, 620000000, [])
+        direct = dict(new, method='direct12', q=active, resident=620000000, g=1, split=4, tile_n=16,
+                      **summary(ref, times, q_ref, active))
+        validate_group([new, dense, direct], controls, 42, 3, True)
+        with self.assertRaises(ValueError):
+            validate_group([new, dense], controls, 42, 3, True)
         row = summarize('paired', [new])
         self.assertEqual(row['meets_95'], 1)
         self.assertAlmostEqual(row['eta'], (q/191.)/(q_ref/256.))

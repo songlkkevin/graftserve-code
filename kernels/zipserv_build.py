@@ -12,19 +12,6 @@ def extent(m):
     return 8 if m<=8 else 16 if m<=16 else 32
 
 
-def directory(sizes,start):
-    """Byte directory for the upstream sign, raw, bitmap and offset arrays."""
-    if (len(sizes)!=7 or sizes[0]%16 or sizes[1]%16 or any(v<0 or v%8 for v in sizes)
-            or not 0<=start<=248 or sum(sizes)+32>=2**32):
-        raise ValueError('Bad triple-bitmap buffer layout')
-    indices=[]
-    size=32
-    for length in sizes:
-        indices.append(size)
-        size+=length
-    return indices+[start],size
-
-
 def patch_host(src):
     # CUDA 12.1 lacks the host overload at this one CPU packing site.
     old = b'uint16_t bf16_bits = __bfloat16_as_ushort(val);'

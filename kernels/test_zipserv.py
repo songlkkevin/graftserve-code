@@ -55,11 +55,3 @@ class ZipTests(unittest.TestCase):
         for i in (0,33):
             with self.assertRaises(ValueError):
                 zipserv_build.extent(i)
-
-    def test_root_directory_is_aligned_and_size_includes_guards(self):
-        tags,size=zipserv_build.directory([4096,32,512,512,512,32,32],116)
-        self.assertEqual(tags,[32,4128,4160,4672,5184,5696,5728,116])
-        self.assertEqual(size,5760)
-        for broken in ([0]*6,[8]*7):
-            with self.assertRaises(ValueError):
-                zipserv_build.directory(broken,116)

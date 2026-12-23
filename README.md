@@ -2,4 +2,4 @@
 
 [压缩评测](compression/README.md)包含三种无损差分编码、模型清单、两两评测与选根比较。
 
-[Decode 融合投影](kernels/README.md)当前使用共享 Direct12 基座和 U8S 差分。包含 CPU 打包、H20 融合算子、自动选参、逐位校验和计时复现，另保留 rANS 与 ZipServ 对照。
+[Decode 融合投影](kernels/README.md)使用共享 Direct12 基座和四份 U8S 差分，覆盖仅基座、基座加任意变体子集和固定四变体。保留 cuBLAS BF16、同序 Dense MMA、独立 Direct12 和可选 ZipServ 对照。早期在线算子与复现工具保存在 `decompress-kernel` 分支。

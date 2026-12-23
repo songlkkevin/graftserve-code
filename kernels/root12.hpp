@@ -1,12 +1,18 @@
 #pragma once
-#include "../compression/t2.hpp"
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <vector>
 
-// An optional fixed-rate base. For raw BF16 exponents in [112,127] bits
+// Direct12 base stream. For raw BF16 exponents in [112,127] bits
 // 11..14 are always 0111. Store eight low bytes and eight complementary
 // nibbles. A lane outside that interval escapes to its raw eight BF16s.
 namespace root12 {
-using namespace t2;
+using B = std::uint8_t;
+using W = std::uint16_t;
+using U = std::uint32_t;
+using std::size_t;
+
 inline std::vector<B> encode(const W* a,size_t n) {
     std::vector<B> data(n+n/2);
     data.reserve(n+n/2+n/16);

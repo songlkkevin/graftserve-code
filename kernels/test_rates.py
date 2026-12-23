@@ -35,13 +35,13 @@ class RateTests(unittest.TestCase):
                 return np.ones(311,dtype=np.uint8)
 
             def unpack(self,method,a,raw):
-                return a if method in ('anchor','r12') else target
+                return a if method == 'r12' else target
 
-        for method,expected in [('anchor',root),('r12',root),('direct12',target),('a8',root)]:
+        for method,expected in [('r12',root),('direct12',target),('u8s',root)]:
             self.assertEqual(roundtrip(Codec(),method,root,target),311)
             name,a,b=calls[-1]
             self.assertIs(a,expected)
-            self.assertIs(b,target if method=='a8' else None)
+            self.assertIs(b,target if method=='u8s' else None)
             self.assertEqual(name,'r12' if method=='direct12' else method)
         bad=Codec()
         bad.unpack=lambda *args: root

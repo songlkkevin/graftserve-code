@@ -11,7 +11,6 @@ import numpy as np
 from layers import MODELS, expected_shapes, load_shards, projection_keys, projection_sizes
 from packing import Packer, check
 from rates import roundtrip
-from decode_report import METHODS, ADDITIONAL
 
 
 def matrix_from_model(tensors,layer,group):
@@ -62,7 +61,7 @@ def measure(family,weights,packer,workers):
         if a.size!=sizes[layer,group] or (b is not None and b.shape!=a.shape):
             raise ValueError(f'Invalid projection {key}')
         rows=[]
-        for method in (['anchor','r12'] if b is None else METHODS+ADDITIONAL):
+        for method in (['r12'] if b is None else ['u8s','direct12']):
             size=roundtrip(packer,method,a,b)
             rows.append((family,root,name,layer,group,method,a.size,size,8*size/a.size,0))
         return rows

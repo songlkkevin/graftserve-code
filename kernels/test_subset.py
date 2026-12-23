@@ -75,7 +75,7 @@ class SubsetReportTest(unittest.TestCase):
 
     def test_recompute_event_metrics(self):
         from metrics import summary
-        from subset_report import validate_times
+        from report_common import validate_times
         ref, events = [100, 101, 90], [73, 79, 72]
         record = dict(us=events, q=300, q_ref=400, **summary(ref, events, 400, 300))
         validate_times(record, ref, 3)
@@ -87,9 +87,10 @@ class SubsetReportTest(unittest.TestCase):
 
     def test_fingerprint_includes_sources_and_runtime(self):
         from subset_report import fingerprints
-        paths = ('subset.so joint.so pack.so decode.so width.so bandwidth.so subset.cu joint.cu '
-                 'joint_codec.cuh stripe.cuh codec.cpp t2.hpp subset.py subset_bench.py subset_suite.py '
-                 'joint.py bench.py engine.py').split()
+        paths = ('subset.so joint.so pack.so decode.so subset.cu joint.cu decode.cu '
+                 'joint_codec.cuh stripe.cuh pack.cpp byte.hpp root12.hpp packing.py '
+                 'subset.py subset_bench.py subset_suite.py joint.py bench.py engine.py '
+                 'suite.py metrics.py layers.py counters.py').split()
         meta = dict(gpu='H20', sm=78, cuda='12.8', torch='2', cublas=12, nvcc='12.8',
                     files={k:'1'*64 for k in paths})
         key = fingerprints(meta)

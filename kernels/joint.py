@@ -98,7 +98,7 @@ class Joint:
     def __init__(self, bank):
         import torch
         from engine import INT, PTR, Problem
-        if bank.method != 'u8s' or bank.root_code != 32:
+        if bank.method != 'u8s':
             raise ValueError('Expected a Direct12 base with U8S deltas')
         self.device = bank.engine.device
         streams = [bank.root, *bank.streams]

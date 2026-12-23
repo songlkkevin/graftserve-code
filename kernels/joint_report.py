@@ -1,39 +1,25 @@
 """Audit paired H20 CUDA events and separate NVTX counter runs from bench.py."""
 import argparse
 from collections import defaultdict
-import hashlib
 import json
 import math
 from pathlib import Path
 from statistics import median
 
 from counters import aggregate
-from decode_report import check, COUNTS
 from joint import layout, plan, tiling
 from layers import LAYERS, MODELS, expected_shapes, projection_shape
 from metrics import budget, case
-from r12_report import table, write
+from report_common import (HARDWARE, METRICS, check_sizes, checked_files, hardware_rates,
+                           reference_data, validate_times, write)
 from suite import bench_options
 
 
 KEY = 'family layer projection case method'.split()
 FIXED = 'n d g split tile_n resident scratch q q_ref'.split()
-METRICS = 'ref_us p50_us p95_us speedup ref_tbps tbps goal_us eta'.split()
-HARDWARE = COUNTS + ['reductions', 'profile_ns', 'dram_tbps', 'dram_ratio']
 
 
-def hardware_rates(group):
-    """Measured DRAM bytes per summed GPU kernel duration, separate from events."""
-    for r in group:
-        r['dram_tbps'] = (r['dram_read'] + r['dram_write']) / (1000 * r['profile_ns'])
-    ref = next(r['dram_tbps'] for r in group if r['method'] == 'cublas')
-    if not ref:
-        raise ValueError('Expected measured cuBLAS DRAM traffic')
-    for r in group:
-        r['dram_ratio'] = r['dram_tbps'] / ref
-
-
-def validate_group(group, meta, seed, samples, controls):
+def validate_group(group, meta, seed, samples, controls, *, legacy=False):
     first = group[0]
     ids, rows = case(first['case'])
     n, d = first['n'], first['d']
@@ -50,9 +36,10 @@ def validate_group(group, meta, seed, samples, controls):
     if controls:
         direct = meta['direct12']
         expected['direct12'] = sum([direct['root'], *direct['streams']][i] for i in ids)
-        expected['shared'] = size
-        if 0 not in ids:
-            expected['individual'] = size
+        if legacy:  # Older runs recorded two extra comparisons.
+            expected['shared'] = size
+            if 0 not in ids:
+                expected['individual'] = size
     by_method = {r['method']: r for r in group}
     if len(group) != len(expected) or by_method.keys() != expected.keys():
         raise ValueError('Missing or duplicate paired measurement')
@@ -63,13 +50,13 @@ def validate_group(group, meta, seed, samples, controls):
         raise ValueError('Unexpected launch plan or scratch allocation')
     for method, r in by_method.items():
         if (any(r[k] != first[k] for k in KEY[:-1] + ['n', 'd'])
-                or r['seed'] != seed or r['synthetic'] or r['resident'] != expected[method]
+                or r['seed'] != seed or r['synthetic'] or r['resident'] != expected[method] or r['scratch'] < 0
                 or (r['q_ref'], r['q']) != budget(n, d, rows, expected[method], [])
                 or len(r['us']) != samples or not 0 <= r['max_rel_l2'] <= .004
                 or not 0 <= r['max_abs'] < math.inf):
             raise ValueError(f'Invalid {method} observation for {first["case"]}')
         if samples:
-            check(r, by_method['cublas']['us'])
+            validate_times(r, by_method['cublas']['us'], samples)
         elif method == 'joint' and r['kernels'] != (1 if tile != 16 else 2):
             raise ValueError('Expected a single projection or input packing plus projection')
         elif method == 'cublas':
@@ -94,38 +81,18 @@ def summarize(mode, runs):
                 max_abs=max(r['max_abs'] for r in runs))
 
 
-def reference_data(folder):
-    """Cross-check the manifest and each real stream against the CPU tables."""
-    digest = hashlib.sha256((folder/'slices.json').read_bytes()).hexdigest()
-    roots = {(r['family'], int(r['layer']), r['projection']): int(r['base_bytes'])
-             for r in table(folder/'r12/placements.csv')}
-    streams = {(r['family'], int(r['layer']), r['group'], r['target']): r
-               for r in table(folder/'rates.csv')}
-    return digest, roots, streams
-
-
-def check_sizes(reference, info, family, layer, projection, controls):
-    _, roots, streams = reference
-    key = family, layer, projection
-    for method in (['u8s', 'direct12'] if controls else ['u8s']):
-        expected = [int(streams[key+(name,)][method+'_bytes']) for name in list(MODELS[family])[1:]]
-        if info[method]['root'] != roots[key] or info[method]['streams'] != expected:
-            raise ValueError(f'{method} stream sizes disagree with CPU verification at {key}')
-
-
 def read_run(path, mode, builds, reference=None):
     meta = json.loads(path.with_suffix('.meta.json').read_text())
     a = bench_options(meta['argv'][1:])
     counters = mode.endswith('counters')
     if reference and meta['index'] != reference[0]:
         raise ValueError('Wrong checkpoint manifest')
-    if (not a.joint or a.counters != counters or a.family != path.stem
+    if (not a.joint or a.counters != counters
             or a.rotate != ('rotate' in mode) or (not counters and a.controls != ('controls' in mode))):
         raise ValueError(f'Wrong benchmark mode for {path}')
-    builds.add((meta['gpu'], meta['sm_count'], meta['torch'], meta['cuda'], meta['cublas'], meta['index'],
-                *(meta['binaries'][name+'.so'] for name in ('joint','decode','pack','width','bandwidth')),
-                *(meta['sources'][name] for name in ('bench.py','engine.py','suite.py','joint.py',
-                                                     'metrics.py','layers.py','bandwidth.py','counters.py'))))
+    files = checked_files({**meta['binaries'], **meta['sources']})
+    builds.add((meta['gpu'], meta['sm_count'], meta['torch'], meta['cuda'], meta['cublas'],
+                meta['index'], tuple(sorted(files.items()))))
     rows = [json.loads(t) for t in path.read_text().splitlines()]
     if counters:
         with path.with_suffix('.csv').open() as raw:
@@ -144,9 +111,10 @@ def read_run(path, mode, builds, reference=None):
         for layer in layers:
             info = meta['by_layer'][str(layer)] if a.rotate else meta
             check_sizes(reference, info, a.family, layer, a.projection, a.controls)
+    legacy = any(r['method'] in ('shared', 'individual') for r in rows)
     for (layer, _), group in groups.items():
         info = meta['by_layer'][str(layer)] if a.rotate else meta
-        validate_group(group, info, a.seed, 0 if counters else a.samples, a.controls)
+        validate_group(group, info, a.seed, 0 if counters else a.samples, a.controls, legacy=legacy)
         if counters:
             hardware_rates(group)
     return rows
@@ -172,7 +140,7 @@ def main():
         p.add_argument('--'+mode, type=Path, nargs='+', default=[], metavar='RUN')
     args = p.parse_args()
     if not any(getattr(args, m) for m in modes):
-        p.error('Supply at least one directory containing FAMILY.jsonl and FAMILY.meta.json')
+        p.error('Supply at least one directory containing matching *.jsonl and *.meta.json files')
     builds, times, traffic = set(), [], []
     reference = reference_data(args.reference) if args.reference else None
     for mode in modes:

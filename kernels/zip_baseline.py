@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import torch
 
-from zipserv_build import extent, REVISION, directory
+from zipserv_build import extent, REVISION
 
 P, I = ct.c_void_p, ct.c_int
 
@@ -20,17 +20,6 @@ class Matrix:
         self.lib,self.attrs,self.buffers=lib,attrs,buffers
         self.view=Layout(*[t.data_ptr() for t in buffers],*attrs)
         self.size=sum(t.numel() for t in buffers)+3*4
-
-    def compressed_root(self):
-        h,n=directory([a.numel() for a in self.buffers],self.view.start)
-        header=torch.from_numpy(np.array(h,dtype='<u4').view('u1')).cuda()
-        root=torch.cat([header,*self.buffers])
-        if root.numel()!=n:
-            raise ValueError('Bad ZipServ directory')
-        return root
-
-    def clone(self):
-        return Matrix(self.lib,self.attrs,[a.clone() for a in self.buffers])
 
     def run(self,x,y,scratch=None,split=1):
         rc=self.lib.zip_run(ct.byref(self.view),torch.cuda.current_stream().cuda_stream,

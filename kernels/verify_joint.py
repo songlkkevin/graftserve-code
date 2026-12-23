@@ -38,7 +38,7 @@ def verify(engine, cpu_reference=False):
         targets = [root.copy(), root ^ np.uint16(15), root ^ np.uint16(32768),
                    (root.astype(np.int32) + jitter).clip(0, 0x40ff).astype('<u2')]
         bank = engine.pack('u8s', root, targets, r12=True)
-        reject(lambda: bank.select([0, 1, 2]).joint())
+        reject(lambda: engine.pack('u8s', root, targets[:3], r12=True).joint())
         reject(lambda: bank.select([0, 1, 2, -1]).joint())
         joint = bank.joint()
         if joint.size != bank.size:

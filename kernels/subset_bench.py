@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import torch
 
@@ -16,7 +17,6 @@ from joint import dense_reference
 from layers import LAYERS, MODELS
 from metrics import budget, case, replay_order, summary
 from subset_suite import STACK, options
-from suite import bench_options
 
 
 def commands(engine, dense, packed, ids, rows, gen, controls):
@@ -33,14 +33,9 @@ def commands(engine, dense, packed, ids, rows, gen, controls):
     if controls:
         keys = [i-1 for i in ids]
         direct = packed['direct12'].select(keys)
-        selected = packed['u8s'].select(keys)
-        if selected.size != batch['subset'][0].weight_bytes:
-            raise ValueError('Separated and joint weights must have equal logical traffic')
         direct_bank = packed['direct12']
         batch['direct12'] = (direct.prepare_decode(x), direct.size+qref-2*len(ids)*n*d,
                              direct_bank.root.numel()+sum(direct_bank.sizes))
-        legacy = selected.linear(x, len(ids), 4, unroll=2, block=True, pack_x=True, prefetch=True)
-        batch['separated'] = (legacy, q, bank.size)
         if len(ids) == 5:
             batch['v8'] = (bank.prepare_decode(x, ids=ids), q, bank.size)
     oracles = {}
@@ -137,14 +132,9 @@ def prepare(opt, engine, family, projections, idx, meta):
     for layer in LAYERS[family] if opt.rotate else LAYERS[family][:1]:
         panels = bundle[layer] = {}
         for proj in projections:
-            args = bench_options(['--joint', '--order', '1', '--methods', 'u8s', '--root', 'r12',
-                                  '--family', family, '--projection', proj, '--layer', str(layer)])
-            args.build, args.manifest, args.cache = opt.build, opt.manifest, opt.cache
-            args.controls, args.cases = opt.controls, opt.cases
             info = dict(family=family, layer=layer, projection=proj)
-            _, dense, packed, _, _ = prepare_projection(args, engine, list(MODELS[family]), idx,
-                                                       list(range(5)), info)
-            panels[proj] = (dense, packed)
+            args = SimpleNamespace(**info, cache=opt.cache, joint=True, controls=opt.controls)
+            panels[proj] = prepare_projection(args, engine, list(MODELS[family]), idx, range(5), info)
             meta['panels'].append(info)
     return bundle
 
@@ -157,8 +147,8 @@ def main():
     eng = Engine(opt.build, 1)
     idx = json.loads(opt.manifest.read_text())
     src = Path(__file__).resolve().parent
-    files = [opt.manifest, *opt.build.glob('*.so'), src.parent/'compression/codec.cpp',
-             src.parent/'compression/t2.hpp',
+    files = [opt.manifest, *opt.build.glob('*.so'), src.parent/'compression/benchmark.py',
+             src.parent/'compression/models.json',
              *(p for p in src.iterdir() if p.suffix in ('.py', '.cu', '.cuh', '.cpp', '.hpp') or p.name == 'Makefile')]
     meta = dict(command=sys.argv, cases=opt.cases, seeds=opt.seeds,
                 utc=time.strftime('%FT%TZ', time.gmtime()), torch=torch.__version__,

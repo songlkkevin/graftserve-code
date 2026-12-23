@@ -9,10 +9,10 @@ from pathlib import Path
 from statistics import median
 
 from counters import aggregate
-from joint_report import check_sizes, hardware_rates, reference_data, METRICS, HARDWARE
 from layers import LAYERS, expected_shapes, projection_shape
-from metrics import budget, case, summary
-from r12_report import write
+from metrics import budget, case
+from report_common import (HARDWARE, METRICS, check_sizes, checked_files, hardware_rates,
+                           reference_data, validate_times, write)
 from subset_suite import STACK, options
 
 KEY = ('family', 'layer', 'projection', 'case', 'k')
@@ -21,14 +21,7 @@ FIXED = ('q_ref', 'q', 'resident', 'scratch', 'parts', 'tile', 'route')
 
 def fingerprints(meta):
     """Compare the runtime, libraries and sources used to collect the data."""
-    files = {Path(k).name: v for k, v in meta['files'].items()}
-    if len(files) != len(meta['files']) or any(len(v) != 64 for v in files.values()):
-        raise ValueError('Ambiguous file names or incomplete hashes')
-    required = {'subset.so', 'joint.so', 'pack.so', 'decode.so', 'width.so', 'bandwidth.so',
-                'subset.cu', 'joint.cu', 'joint_codec.cuh', 'stripe.cuh', 'codec.cpp', 't2.hpp',
-                'subset.py', 'subset_bench.py', 'subset_suite.py', 'joint.py', 'bench.py', 'engine.py'}
-    if not required <= files.keys():
-        raise ValueError('Missing library or source fingerprints')
+    files = checked_files(meta['files'], subset=True)
     runtime = {k: meta[k] for k in ('gpu', 'sm', 'torch', 'cuda', 'cublas', 'nvcc')}
     key = json.dumps([runtime, files], sort_keys=True).encode()
     return hashlib.sha256(key).hexdigest()
@@ -55,7 +48,7 @@ def validate_panel(panel, method, meta, ids, rows):
             or panel['parts'] < 1 or panel['tile'] % 16 or panel['tile'] < 16):
         raise ValueError('Invalid plan or error measurement')
     height = 1 << (max(rows)-1).bit_length()
-    if dense:
+    if dense or (method == 'subset' and len(ids) == 1):
         allowed = (0,)
     elif method in ('direct12', 'separated'):
         allowed = (0 if height == 1 else 2*len(ids)*d*8,)
@@ -63,15 +56,6 @@ def validate_panel(panel, method, meta, ids, rows):
         allowed = (0, 2*len(ids)*d*height)
     if panel['scratch'] not in allowed:
         raise ValueError('Unexpected activation workspace')
-
-
-def validate_times(record, ref, samples):
-    times = record['us']
-    if len(times) != samples or not all(0 < v < math.inf for v in times):
-        raise ValueError('Incomplete or invalid event series')
-    values = summary(ref, times, record['q_ref'], record['q'])
-    if not all(math.isclose(record[k], v, rel_tol=1e-9) for k, v in values.items()):
-        raise ValueError('Stored metrics disagree with raw CUDA events')
 
 
 def load(path, reference):
@@ -99,6 +83,8 @@ def load(path, reference):
     if opt.counters:
         with path.with_suffix('.csv').open() as raw:
             records = aggregate(records, raw, include_duration=True)
+    # Historical controls also included a separated-layout measurement in every case.
+    legacy = any(r['method'] == 'separated' for r in records)
     groups = defaultdict(dict)
     for r in records:
         key = (r['seed'], r['family'], r['layer'], r['projection'], r['case'])
@@ -114,7 +100,9 @@ def load(path, reference):
             ids, rows = case(request)
             methods = {'cublas', 'subset'}
             if opt.controls:
-                methods.update(('direct12', 'separated'))
+                methods.add('direct12')
+                if legacy:
+                    methods.add('separated')
                 if len(ids) == 5:
                     methods.add('v8')
             if set(group) != methods:
@@ -132,8 +120,8 @@ def load(path, reference):
                 for field in ('max_rel_l2', 'max_abs'):
                     r[field] = max(p[field] for p in r['panels'])
                 if opt.counters:
-                    if method in ('subset', 'v8') and r['kernels'] != sum(1+bool(p['scratch']) for p in r['panels']):
-                        raise ValueError('Unexpected number of subset kernels')
+                    if method in ('subset', 'v8', 'direct12') and r['kernels'] != sum(1+bool(p['scratch']) for p in r['panels']):
+                        raise ValueError(f'Unexpected number of {method} kernels')
                     if method == 'cublas' and r['kernels'] != len(ids)*len(r['panels'])+r['reductions']:
                         raise ValueError('Incomplete cuBLAS kernel group')
                 else:
