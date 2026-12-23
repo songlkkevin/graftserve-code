@@ -4,7 +4,292 @@
 
 ## Direct12 基座与 U8S 差分
 
-在线主线为 `--root r12 --methods u8s --prefetch --block --pack-x --order 1`。基座和变体差分都无损。独立压缩对照 `direct12` 为每个模型各存一份 Direct12，没有共享差分。首轮其他布局保留用于复现。
+仅基座有请求，或基座和任意 1–4 个变体各有 1–8 行请求时，使用 [选择性 Decode](#基座和任意变体子集)。已有的固定四变体或五模型接口见[四变体联合布局](#四变体联合布局)。两者读取同一份权重。独立压缩对照 `direct12` 为每个模型各存一份 Direct12。分离码流继续用于其他活跃组合和历史实验。
+
+### 基座和任意变体子集
+
+在 H20 上从本目录运行 `make BUILD=validated subset`。基座占槽位 0，四个变体按打包顺序编号 1–4。每个投影只做一次离线转换。下面的三个命令共用同一个 `bank.data`。输出顺序与传入的列表一致。
+
+```python
+from pathlib import Path
+from engine import Engine
+
+engine = Engine(Path("validated"), order=1)
+bank = engine.pack("u8s", base, [w1, w2, w3, w4], r12=True).joint()
+base_only = bank.prepare_subset([x0], ids=[0])
+pair = bank.prepare_subset([x0, x2], ids=[0, 2])
+triple = bank.prepare_subset([x3, x0, x1], ids=[3, 0, 1])
+(y_base,) = base_only()
+y0, y2 = pair()
+y3, y0_again, y1 = triple()
+```
+
+- `base` 和 `w1` 到 `w4` 是形状相同的连续 NumPy `<u2` 矩阵，保留 BF16 位模式。形状限制、旁路索引和字节布局见下文。仅离线过程需要原始分离码流。一次调用只读取一份基座和选中变体的主码与旁路值。
+- `ids=[0]` 直接读取每个 2,816 B 权重块前 768 B 的 Direct12 主码，按需读取基座旁路，不加载变体主码和旁路。计量时 `base_only.weight_bytes == bank.sizes[0]`，常驻量仍为 `bank.size`。基座和变体可以继续共用这个缓冲区。
+- 每个输入为当前 CUDA 设备上连续的 BF16 `[M_i,D]` 张量，每个槽位只出现一次，`1 ≤ M_i ≤ 8`。共享内存路径的输入须 16 字节对齐，其他输入及输出须 4 字节对齐。可传入 `out=[...]`，每个输出形状为 `[M_i,N]`，不可与其他输出、输入或权重重叠。槽位和行数固定时可以原地更新输入，在同一 CUDA 流上回放。捕获前先调用一次，保留命令及其缓冲区至执行结束。行数或槽位改变时重新准备命令，权重无需转换。
+- [subset.py](subset.py) 只对指针描述符排序。每个变体的指针从联合缓冲区首地址偏移 `768 + 512 × (id−1)` 字节。相邻 16×32 权重块相距 2,816 字节。[subset.cu](subset.cu) 在寄存器里恢复一次基座片段，先算基座输出，再恢复各个变体。五模型在基座 5–8 行、其他各 1 行时对 Gate/Up 和 O 有专门路径，其余五模型用例调用同缓冲区的 v8。计时表的 `route` 逐投影标出真实路径。
+- 分派由 K、投影形状和输入行数决定。最大行数向上取整到 `H ∈ {1,2,4,8}`。双路单行 Gate/Up 用 8 个 warp 分段点积并直读 X。其余双至四路 Gate/Up 用 20 或 23 个 warp 并行生成不同输出，必要时分段搬入 X。O、QKV、Down 按 D 切分，部分和在同一个线程块内按固定顺序用 FP32 归约。长短混合时，O 可为短输入只留一行共享空间。线上全局工作区 `cmd.scratch` 为零或 `2 × K × H × D` 字节，只用于重排当前请求的输入，时间已计入图回放。
+
+**复现。** 以下 Bash 命令从父仓库根目录执行。使用单张 H20、CUDA 12.8、CUDA 版 PyTorch 和 NumPy。若已有缓存，可直接将 `weights` 指向切片目录。每次重新运行使用新目录，避免覆盖先前数据。
+
+```bash
+set -euo pipefail
+project="$PWD"
+src="$project/graftserve-code/kernels"
+ref="$project/results/decode"
+run=$(mktemp -d)
+cp "$ref/slices.json" "$run/"
+cd "$run"
+export PYTHONPATH="$src" OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+make -j3 -C "$src" BUILD="$run/validated" \
+  NVFLAGS="-std=c++17 -arch=sm_90 -O3 -lineinfo -Xcompiler=-fPIC -Xptxas=-v" subset
+python3 -B "$src/layers.py" fetch slices.json --cache weights
+python3 -B -m unittest discover -s "$src"
+for check in verify_subset verify_joint verify_bandwidth verify_gpu verify_width; do
+  python3 -Bu "$src/$check.py" --build validated
+done
+for tool in memcheck synccheck racecheck; do
+  compute-sanitizer --tool "$tool" --error-exitcode 41 \
+    python3 -B "$src/verify_subset.py" --build validated --short --split
+done
+
+# 仅基座单列。默认行数为 1、2、4、8。也可传 --rows 1 2 3 4 5 6 7 8。
+python3 -Bu "$src/diagnostics/launch_modes.py" --build validated --k 1 \
+  --out base/launch.jsonl --warmup 20 --samples 101 --seeds 8531 8532 8533 8534 8535
+python3 -B "$src/diagnostics/launch_modes.py" --report "$ref" base/launch.csv base/launch.jsonl
+
+common=(--build validated --k 2 3 4 5)
+report=()
+measure_subset() {
+  local series=$1 dir=$2
+  shift 2
+  python3 -Bu "$src/subset_bench.py" "${common[@]}" --out "$dir/results.jsonl" "$@"
+  report+=("$series=$dir/results.jsonl")
+}
+measure_subset paired main5 --seeds 8501 8502 8503 8504 8505
+measure_subset controls controls --controls --seeds 8501
+measure_subset rotate rotq --families qwen3 --rotate --seeds 8601 8602 8603 8604 8605
+measure_subset rotate rotl --families llama --rotate --seeds 8601 8602 8603 8604 8605
+measure_subset stack stack --stack --warmup 30 --samples 301 --seeds 8701 8702 8703
+measure_subset steady steady --projections gate_up --warmup 30 --samples 1001 --seeds 8801 8802 8803
+python3 -B "$src/diagnostics/replay_drift.py" steady/results.jsonl "$ref" --width 101
+```
+
+默认等长行数为 1、2、4、8，另测基座 8 行、其余各 1 行及反向混合。可用 `--cases 01:1 02:1,2 031:4,1,7` 指定小网格。每层每个投影只建立一个常驻联合缓冲区，与对照共用同一组输入。构建、打包、校验和图捕获均在计时外。默认预热 20 轮、随机交替计时 101 轮。连续图的四组输入相互独立，未计算注意力、激活和残差。
+
+长回放用全部 1,001 次计时判定。[replay_drift.py](diagnostics/replay_drift.py) 另对比同一条命令最前和最后的 101 个样本。在每个用例和种子内计算 P50 变化率，再取各组变化率的中位数。
+
+**独立测量 DRAM。** 接上面的 Bash 环境。应用重放使用 Nsight Compute 的原始时钟及缓存状态，清缓存测量对每次 kernel 重放都清缓存。测量时保留完整 NVTX 区间，包含输入重排和 cuBLAS 的额外归约。硬件比值按各 kernel 的 DRAM 读写之和除以它们的耗时之和计算。95% 的计时标准仍使用整张图的 CUDA 事件和逻辑字节。
+
+```bash
+profile_subset() {
+  local series=$1 dir=$2
+  shift 2
+  local opts=(--cache-control all) extra=()
+  if [[ "$series" == app ]]; then
+    opts=(--cache-control none --replay-mode application --app-replay-match grid)
+    extra=(--app-replay)
+  fi
+  mkdir "$dir"
+  ncu --nvtx --profile-from-start off "${opts[@]}" --clock-control none \
+    --print-nvtx-rename kernel --page raw --csv --print-units base \
+    --metrics "$(python3 -B "$src/counters.py")" --log-file "$dir/results.csv" \
+    python3 -Bu "$src/subset_bench.py" "${common[@]}" --out "$dir/results.jsonl" \
+    --counters "${extra[@]}" --seeds 8501 "$@"
+  report+=("$series=$dir/results.jsonl")
+}
+profile_subset app appq --families qwen3
+profile_subset app appl --families llama
+profile_subset cold coldq --families qwen3 --rows 1 8 --controls
+profile_subset cold coldl --families llama --rows 1 8 --controls
+python3 -B "$src/subset_report.py" --reference "$ref" --out tables "${report[@]}"
+```
+
+[subset_report.py](subset_report.py) 对照 CPU 的各码流字节数、原始事件及 Nsight CSV 重新核算，检查构建指纹、组合完整性、种子、所有模型的输入输出、工作区和误差。输出 `timings.csv`（逐列取种子中位数）、`cases.csv`（逐用例逐种子）、`seeds.csv`（分组通过数）、`traffic.csv`（实测读写）和 `jobs.csv`（命令与校验值）。可单独对计时或计数归档运行，缺少的类别不出表。
+
+**图启动诊断。** [graph_span.py](diagnostics/graph_span.py) 对同一投影依次使用中层、首层和末层的权重。固定每层的输入、输出地址和顺序，交替测 cuBLAS 和选择性投影各三种图边界。`individual` 对每次回放单独记录事件，逐样本求三段之和。`sequence` 用一对事件包住三次回放。`combined` 用一对事件包住一张含三次投影的图。每个 P50 都覆盖三层，单投影验收保留全部启动时间。
+
+```bash
+python3 -Bu "$src/diagnostics/graph_span.py" --out span/results.jsonl --build validated \
+  --rotate --warmup 20 --samples 101 --seeds 8901 8902 8903 \
+  --cases 01:1 01:8 02:1 02:8 023:8 0234:8 01234:8
+python3 -B "$src/diagnostics/graph_span.py" --report span/results.jsonl "$ref" tables/span.csv
+```
+
+**直接提交和图回放。** 这张 H20 上单独执行一次投影，优先复用已准备的命令并直接调用 `cmd()`。嵌入更长的图时，在捕获期间调用同一命令即可，无需再为每个投影单独启动图。两种方式都应在输入和工作区仍有效时执行。并发流要准备互不重叠的输出和工作区。
+
+[launch_modes.py](diagnostics/launch_modes.py) 保持同一条已准备的命令、同一 CUDA 流及同一组输入、输出和工作区。直接执行 `cmd()` 和回放已捕获的图各自配对同模式的 cuBLAS。两种模式都先逐位核对输出，再按随机顺序各测一次，每轮严格交替读取压缩权重和稠密权重。计时前创建事件池，每次投影各用一对事件。结果单列，不能与上面的五种子主表合并。
+
+```bash
+for family in qwen3 llama; do
+  python3 -Bu "$src/diagnostics/launch_modes.py" "${common[@]}" --families "$family" \
+    --out "launch-$family/results.jsonl" --warmup 20 --samples 101 --seeds 9601 9602 9603
+done
+python3 -B "$src/diagnostics/launch_modes.py" --report "$ref" tables/launch.csv \
+  launch-qwen3/results.jsonl launch-llama/results.jsonl
+
+for family in qwen3 llama; do
+  python3 -Bu "$src/diagnostics/launch_modes.py" "${common[@]}" --families "$family" \
+    --out "five-$family/results.jsonl" --warmup 20 --samples 101 --seeds 8501 8502 8503 8504 8505
+done
+python3 -B "$src/diagnostics/launch_modes.py" --report "$ref" tables/launch5.csv \
+  five-qwen3/results.jsonl five-llama/results.jsonl
+```
+
+### 四变体联合布局
+
+[joint.cu](joint.cu) 的每个 16×32 权重块由 512 B 基座低字节、256 B 基座高位和 4×512 B U8S 主码组成。旁路原值接在主码区后，指针改为与 lane 相关的相对索引。联合缓冲的字节数等于一份基座加四份差分。预读下一个块的同时恢复当前块，基座片段只解一次，变体在寄存器内按 ULP 恢复后执行 BF16 MMA、FP32 累加。
+
+权重 `[N,D]` 支持 `D=4096` 且 `N` 为 16 的正整数倍，也支持 `[4096,12288]` 和 `[4096,14336]`。每个模型独立输入 1 至 8 行，基座可同时有请求。联合缓冲须小于 2 GiB，保证 28 位索引可寻址。基座加部分变体使用上文的 `prepare_subset`。仅部分变体有请求时，可使用分离布局的 `bank.select(...).prepare_decode(...)`。仅在离线转换期间需要两种布局共存。以下命令在父仓库根目录开始，使用 CUDA 12.8、C++17、Python 3.9+、NumPy 和 CUDA 版 PyTorch。
+
+```sh
+project="$PWD"
+src="$project/graftserve-code/kernels"
+run=$(mktemp -d)
+cp "$project/results/decode/slices.json" "$run/"
+cd "$run"
+make -j3 -C "$src" BUILD="$run/build" joint
+python3 -B -m unittest discover -s "$src"
+python3 -B "$src/verify_joint.py" --build build
+python3 -B "$src/layers.py" fetch slices.json --cache weights --family qwen3 --layer 18 --group gate_up
+python3 -B "$src/bench.py" --joint --root r12 --methods u8s --order 1 --family qwen3 \
+  --cases 1234:1 1234:8 1234:1,2,4,1 01234:1 --seed 7101 --warmup 20 --samples 101 \
+  --out raw/demo/qwen3.jsonl
+```
+
+设置 `PYTHONPATH="$src"`。基座和四个目标均为连续 NumPy `<u2` 矩阵，保留 BF16 的原始位模式。在当前 CUDA 设备上提供连续的 BF16 输入和输出。直接从输入搬入共享内存的路径要求 16 字节对齐，包括 Gate/Up 和下表的五模型短行 O。其余输入和全部输出要求 4 字节对齐。首次调用在 CUDA Graph 捕获前完成，以设置动态共享内存上限。
+
+```python
+from pathlib import Path
+from engine import Engine
+
+engine = Engine(Path("build"), order=1)
+joint = engine.pack("u8s", base, [w1, w2, w3, w4], r12=True).joint()
+cmd = joint.prepare_decode([x1, x2, x3, x4])
+y1, y2, y3, y4 = cmd()
+cmd5 = joint.prepare_decode([x4, x0, x2, x3, x1], ids=[4, 0, 2, 3, 1])
+y4, y0, y2, y3, y1 = cmd5()
+```
+
+联合接口的 `ids` 与命令行一致。1–4 对应传入的四个目标，0 表示基座。调用者顺序决定输出顺序。分离接口的 `select` 仍从 0 编变体序号。输入、输出和工作区由命令持有，可以原址更新输入并回放 CUDA Graph。保留命令和缓冲区至回放完成，跨流使用时由调用者同步。可传 `out=[...]`，其内存须彼此独立且不与输入或权重重叠。`joint.restore()` 仅用于完整导出校验。
+
+每个命令按最大行数选择 `H ∈ {1,2,4,8}`，行数不足的模型只写出有效结果。两种执行方式共用同一权重布局。
+
+| 投影 | 每线程块的工作 | 预留寄存器上限/线程 | 线上临时显存 |
+|---|---|---:|---:|
+| Qwen3 / Llama Gate/Up | 20 / 23 个 warp，各自产生 16 个输出通道 | 96 / 80 | 0 |
+| QKV | 4 个 warp 沿 D 分段，合并为 16 个输出通道 | 96 | `2 × K × H × D` B |
+| O，五模型且 H ≤ 4 | 4 组各 5 个 warp，共享激活，分组归约为 64 个通道 | 96 | 0 |
+| Llama Down，五模型且 H ≤ 4 | 4 个 warp 沿 D 分段，每组 16 个通道 | 128 | `2 × K × H × D` B |
+| O、Down 其余组合 | 四变体 6 个 warp，五模型 5 个 warp | 80 / 96 | `2 × K × H × D` B |
+
+- Gate/Up 在同一个 kernel 中用 `cp.async` 将各模型的原始输入搬到共享内存，每行填充 16 B。通过 `ldmatrix.x2` 装入 MMA 操作数。H=8 时分两段，每个线程块最多用 164,480 B 共享内存。最后一个不满的线程块也要让所有 warp 参与同步。
+- O 投影在五模型且 H ≤ 4 时，单个线程块将输入放入共享内存，20 个 warp 共同使用。所有 warp 读完后再将同一块内存用于四组独立的部分和。Down 在五模型且 H ≤ 4 时，Qwen3 每个变体连续做两次 MMA，Llama 为输入加载指定较低的 L1 驱逐优先级。两者只保留 H 行用于归约。
+- 有线上临时显存的组合在每次回放时用一个 kernel 重排输入为 `[D/32,K,4H]` 个 `uint4`，再启动融合 kernel，在共享内存中按 warp 序号归约 FP32 部分和。最后一段可以较短。仅在计时外的同序稠密校验中给 D 末尾补零。上述工作区是跨 kernel 的输入缓冲。权重解码不需要全局临时矩阵。
+
+**复测和导表。** 以下 Bash 命令沿用上面的工作目录。种子和计时参数对应 2026-12-23 的报告。权重只从锁定版本的 HTTPS 地址读取，已有本地权重时可加 `--weights /path/to/weights`。配对计时只比较联合路径与 cuBLAS。`--controls` 加入分离布局的共享实现、独立 Direct12，以及只服务四变体时的逐变体执行。`--rotate` 在同一进程轮换三个层。
+
+```bash
+set -e
+python3 -B "$src/layers.py" fetch slices.json --cache weights
+common=(--joint --root r12 --methods u8s --order 1)
+short=(1234:1 1234:8 01234:1 01234:8)
+cases=(1234:1 1234:2 1234:4 1234:8 1234:1,2,4,1 01234:1 01234:2 01234:4 01234:8 01234:1,1,2,4,1)
+measure_joint() {
+  local label=$1 seed=$2 warm=$3 samples=$4 family
+  shift 4
+  for family in qwen3 llama; do
+    python3 -B "$src/bench.py" "${common[@]}" --family "$family" --seed "$seed" \
+      --warmup "$warm" --samples "$samples" "$@" --out "raw/${label}_${seed}/$family.jsonl"
+  done
+}
+for seed in 7101 7102 7103 7104 7105; do
+  measure_joint paired_gate "$seed" 20 101 --cases "${cases[@]}"
+done
+for seed in 7301 7302 7303; do
+  measure_joint controls "$seed" 20 101 --controls --cases "${cases[@]}"
+done
+for seed in 7201 7202 7203; do
+  for projection in gate_up qkv o down; do
+    measure_joint "rotate_$projection" "$seed" 20 101 --rotate --projection "$projection" --cases "${cases[@]}"
+  done
+done
+for seed in 7401 7402 7403; do
+  measure_joint steady "$seed" 150 2401 --cases "${short[@]}"
+done
+measure_joint mixed 7451 20 101 --rotate --controls --cases "${short[@]}"
+for projection in qkv o down; do
+  for seed in 7101 7102 7103 7104 7105; do
+    measure_joint "paired_$projection" "$seed" 20 101 --projection "$projection" --cases "${cases[@]}"
+  done
+done
+
+profile_joint() {
+  local dir=$1 replay=$2 family
+  shift 2
+  local opts=(--cache-control none)
+  local metrics
+  metrics=$(python3 -B "$src/counters.py")
+  case "$replay" in
+    app) opts+=(--replay-mode application --app-replay-match grid) ;;
+    cold) opts=(--cache-control all) ;;
+    diag) metrics+=',sm__cycles_elapsed.avg.per_second,smsp__warps_active.avg.per_cycle_active,smsp__warps_eligible.avg.per_cycle_active,smsp__warp_issue_stalled_long_scoreboard_per_warp_active.pct,smsp__warp_issue_stalled_math_pipe_throttle_per_warp_active.pct,smsp__inst_executed.sum,lts__t_sectors_op_read.sum,l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum,launch__registers_per_thread' ;;
+  esac
+  mkdir -p "$dir"
+  for family in qwen3 llama; do
+    ncu --nvtx --profile-from-start off "${opts[@]}" --clock-control none \
+      --print-nvtx-rename kernel --page raw --csv --print-units base \
+      --metrics "$metrics" --log-file "$dir/$family.csv" \
+      python3 -B "$src/bench.py" "${common[@]}" --counters --family "$family" \
+      "$@" --out "$dir/$family.jsonl"
+  done
+}
+for projection in gate_up qkv o down; do
+  profile_joint "raw/app_$projection" app --seed 7101 --projection "$projection" --cases "${cases[@]}"
+done
+for projection in gate_up qkv o down; do
+  profile_joint "raw/cold_$projection" cold --seed 7101 --projection "$projection" --cases "${short[@]}"
+done
+for seed in 7102 7103; do
+  profile_joint "raw/app_gate_up_$seed" app --seed "$seed" --projection gate_up --cases "${cases[@]}"
+done
+profile_joint raw/ncu diag --seed 7101 --controls --cases "${cases[@]}"
+profile_joint raw/layers_ncu diag --seed 7201 --rotate --cases 1234:1 1234:8
+python3 -B "$src/joint_report.py" --out joint --reference "$project/results/decode" \
+  --paired raw/paired_* --rotate raw/rotate_* --controls raw/controls_* \
+  --rotate_controls raw/mixed_* --steady raw/steady_* \
+  --counters raw/ncu --rotate_counters raw/layers_ncu \
+  --app_counters raw/app_* --cold_counters raw/cold_*
+```
+
+没有硬件计数权限时，跳过 `profile_joint` 及其调用，从导表命令中去掉四个以 `counters` 结尾的选项。每个种子分别计算 P50、P95 和有效带宽比 `eta`，再对各列取中位数。`meets_95` 记录过线种子数。硬件表按每组全部 kernel 的实际 DRAM 总读写字节和时长之和计算 `dram_ratio`。cuBLAS 调用产生的额外 split-K 归约也计入。优先读取 `app_counters`，它从头重跑应用，避免小矩阵在逐 kernel 重放时异常命中 L2。`cold_counters` 每次清空缓存，另两组逐 kernel 计数用于诊断。
+
+**连续四投影。** 本地归档中的 `stacked7.py` 按 QKV、O、Gate/Up、Down 顺序回放同一张图。各投影独立生成激活，种子依次增加 100。两条路径都在计时前覆写输出并验证图回放。以下沿用上面的工作目录、矩阵缓存和 Bash 数组，`archive` 指向解压目录。校验脚本同时核对各投影的字节数、构建指纹和计时数据。单独检查原始归档只需在解压目录执行 `bash verify.sh`。
+
+```bash
+diag="$archive/results/diagnostics"
+for seed in 7501 7502 7503; do
+  for family in qwen3 llama; do
+    PYTHONPATH="$src" python3 -B "$diag/stacked7.py" "${common[@]}" --family "$family" \
+      --cases "${cases[@]}" --seed "$seed" --warmup 30 --samples 301 \
+      --out "raw/stack_${seed}/$family.jsonl"
+  done
+done
+python3 -B "$diag/verify_stack.py" raw "$diag/stacked7.py" raw/paired_gate_7101/qwen3.meta.json \
+  joint/timings.csv joint/stack.csv
+```
+
+该 H20 上 PyTorch 2.1.2+cu121 自带的 cuBLAS 执行 BF16 基线时异常退出，计时及性能计数由同一私有目录的 cuBLAS 120803 完成。预加载该库时，Compute Sanitizer 曾在 cuBLASLt 初始化期间报 `cuCtxGetLimit` 参数错误。以下检查关闭私有库预加载，只把 FP32 参考放到 CPU，联合解码与同序稠密 MMA 均在 GPU 执行。原生 racecheck 另用匹配 CUDA 12.8 的 Compute Sanitizer 2025.1 执行。
+
+```sh
+(
+  unset LD_PRELOAD LD_LIBRARY_PATH
+  for tool in memcheck synccheck; do
+    compute-sanitizer --tool "$tool" --kernel-regex kns=2gs5joint --error-exitcode 41 \
+      python3 -B "$src/verify_joint.py" --build build --cpu-reference || exit 1
+  done
+)
+```
 
 ### 最小复现
 

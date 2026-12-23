@@ -23,6 +23,15 @@ class CounterTests(unittest.TestCase):
         self.assertEqual(records[0]['dram_pct'],47)
         self.assertEqual(records[0]['sm_pct'],25)
         self.assertEqual(records[1]['dram_pct'],91)
+        # Existing archived .counts files omit durations and must still match.
+        self.assertNotIn('profile_ns', records[0])
+        timed = aggregate(rows, io.StringIO(data), include_duration=True)
+        self.assertEqual([r['profile_ns'] for r in timed], [4000, 2000])
+        split = data.replace('"gs000002"', '"gs000002/nvjet_splitK_TNT"')
+        split += '"3","gs000002/void cublasLt::splitKreduce_kernel<int>","24","16","250","60","10"\n'
+        record = aggregate(rows, io.StringIO(split), include_duration=True)[1]
+        self.assertEqual((record['kernels'], record['reductions'], record['profile_ns']), (2, 1, 2250))
+        self.assertEqual((record['dram_read'], record['dram_write']), (152, 24))
         # A pure device-to-device copy may use no profiled CUDA kernel.
         copy=dict(kind='export',method='copy',counter='gs000003')
         partial=aggregate([*rows,copy],io.StringIO(data))

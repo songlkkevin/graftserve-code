@@ -144,6 +144,36 @@ def candidates(args, eng, host, originals, packed, zipped, controls, selection):
 
     cublas=eng.dense(weights,x,cublas=True)
     add('cublas',cublas,cublas.out,1,1,ysize,0,kind='native')
+    if args.joint:
+        # The dense oracle has precisely the same FP32 accumulation order.
+        # It is run outside timing. All online work, including X, is captured.
+        from joint import dense_reference
+        bank=packed['joint']
+        oracles={}
+        def compare(name,c,size,group):
+            if c.parts not in oracles:
+                oracles[c.parts]=dense_reference(eng,weights,x,c.parts)()
+            add(name,c,c.out,group,c.parts,size,c.scratch,ref=oracles[c.parts],u=c.unroll)
+            entries[-1]['record'].update(base=None if name=='direct12' else 'r12',
+                                         block=True,prefetch=True,seed=args.seed,
+                                         tile_n=c.p.tile_n if name=='joint' else 16)
+        entries[0]['record']['seed']=args.seed
+        compare('joint',bank.prepare_decode(x,ids=ids),bank.size,len(ids))
+        if args.controls:
+            active=packed['u8s'].select([i-1 for i in ids])
+            def separate(schedule):
+                if d==4096:
+                    return active.prepare_decode(x,schedule=schedule)
+                # The old bandwidth.so covers D=4096. Use width.so for Down.
+                shared=schedule=='shared'
+                return active.linear(x,len(ids) if shared else 1,4,unroll=2 if shared else 4,
+                                     block=True,pack_x=True,prefetch=True)
+            compare('shared',separate('shared'),active.size,len(ids))
+            if 0 not in ids:
+                compare('individual',separate('individual'),active.size,1)
+            direct=packed['direct12'].select([i-1 for i in ids])
+            compare('direct12',direct.prepare_decode(x),direct.size,1)
+        return entries
     if zipped:
         from zip_baseline import Projection
         zw=[zipped[i].clone() if r else zipped[i] for i,r in zip(ids,repeated)]
@@ -356,6 +386,29 @@ def prepare_projection(args,eng,names,idx,want,meta):
         packed[method]=w
         meta[method]=dict(root=root.numel(),streams=w.sizes,pack_upload_seconds=time.monotonic()-begin)
         print(method,meta[method],flush=True)
+    if args.joint:
+        torch.cuda.synchronize()
+        start=time.monotonic()
+        bank=packed['joint']=packed['u8s'].joint()
+        torch.cuda.synchronize()
+        info=meta['joint']=dict(convert_seconds=time.monotonic()-start,resident=bank.size)
+        if bank.size!=packed['u8s'].size:
+            raise ValueError('Joint storage mismatch')
+        for i,y in enumerate(bank.restore()):
+            if not torch.equal(y.view(torch.int16),originals[i].view(torch.int16)):
+                raise ValueError(f'Joint weight mismatch for slot {i}')
+        info['exact_weights']=5
+        if args.controls:
+            start=time.monotonic()
+            direct=packed['direct12']=eng.pack('direct12',host[0],[host[i] for i in range(1,5)])
+            torch.cuda.synchronize()
+            meta['direct12']=dict(root=direct.root.numel(),streams=direct.sizes,
+                                  pack_upload_seconds=time.monotonic()-start)
+            for i,y in enumerate(direct.select([-1,0,1,2,3]).restore(1,1)):
+                if not torch.equal(y.view(torch.int16),originals[i].view(torch.int16)):
+                    raise ValueError(f'Direct12 weight mismatch for slot {i}')
+        else:
+            del packed['u8s']
     controls=(matched_controls(eng,host,want,shared,packed['u8s'].streams,args.workers,meta)
               if args.matched else None)
     return host,originals,packed,zipped,controls

@@ -42,5 +42,15 @@ zipserv: | $(BUILD)
 
 .PHONY: bandwidth
 bandwidth: all width $(BUILD)/bandwidth.so
-$(BUILD)/bandwidth.so: bandwidth.cu problem.cuh operand.cuh stream.cuh | $(BUILD)
+$(BUILD)/bandwidth.so: bandwidth.cu problem.cuh operand.cuh stripe.cuh stream.cuh | $(BUILD)
 	$(NVCC) $(NVFLAGS) --shared bandwidth.cu -o $@
+
+.PHONY: joint
+joint: bandwidth $(BUILD)/joint.so
+$(BUILD)/joint.so: joint.cu joint_codec.cuh problem.cuh operand.cuh stripe.cuh stream.cuh | $(BUILD)
+	$(NVCC) $(NVFLAGS) --shared joint.cu -o $@
+
+.PHONY: subset
+subset: joint $(BUILD)/subset.so
+$(BUILD)/subset.so: subset.cu joint_codec.cuh problem.cuh operand.cuh stripe.cuh stream.cuh | $(BUILD)
+	$(NVCC) $(NVFLAGS) --shared subset.cu -o $@

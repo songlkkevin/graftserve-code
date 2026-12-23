@@ -3,6 +3,7 @@
 #include "problem.cuh"
 namespace gs {
 #include "operand.cuh"
+#include "stripe.cuh"
 
 namespace bandwidth {
 constexpr int D=4096;
@@ -42,40 +43,6 @@ __global__ void pack_inputs(Problem p) {
     int row=H==1 || lane/4>=item.rows?0:lane/4;
     auto x=reinterpret_cast<const U*>(item.x)+row*(D/2)+pair*16+lane%4;
     p.packed_x[(blockIdx.y*pairs+pair)*4*H+lane]=make_uint4(x[0],x[4],x[8],x[12]);
-}
-
-template<int G,int H,int S,int First>
-__device__ __forceinline__ void store(const Problem& p,int stripe,Acc (&acc)[G]) {
-    extern __shared__ float sums[];
-    constexpr int stride=G*H*16;
-    const int tid=threadIdx.x,w=tid/32,lane=tid%32;
-    #pragma unroll
-    for(int g=0;g<G;g++) {
-        float *slab=sums+stride*w+g*H*16;
-        if constexpr(H==1) {
-            if(lane%4==0){
-                slab[lane/4]=acc[g].v[0];
-                slab[lane/4+8]=acc[g].v[2];
-            }
-        } else {
-            #pragma unroll
-            for(int j=0;j<4;j++) slab[swizzle((lane%4*2+j%2)*16+lane/4+j/2*8)]=acc[g].v[j];
-        }
-    }
-    __syncthreads();
-    // S is constant, so reduction is in the same rank order as the
-    // dense FP32 reference. Extra activation rows never reach Y.
-    #pragma unroll
-    for(int i=tid;i<stride;i+=S*32) {
-        const int g=i/(16*H),token=i/16%H;
-        const Item& item=p.models[First+g];
-        if(H>1 && token>=item.rows) continue;
-        const int src=H==1?i:swizzle(i);
-        float v=0;
-        #pragma unroll
-        for(int s=0;s<S;s++) v+=sums[s*stride+src];
-        put(item.y,token*p.n+stripe*16+i%16,v);
-    }
 }
 
 // First is a compile-time variant slot. In a joint CTA all G destinations

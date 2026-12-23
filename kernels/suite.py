@@ -28,7 +28,8 @@ def bench_options(argv=None):
     p.add_argument('--layer',type=int)
     p.add_argument('--rotate',action='store_true',help='Alternate layers before every graph')
     p.add_argument('--projection',choices=GROUPS,default='gate_up')
-    p.add_argument('--cases',nargs='+',default=['1234:1'])
+    p.add_argument('--cases',nargs='+',
+                   help='Model IDs and rows. Default 01234:1 with --joint, otherwise 1234:1')
     p.add_argument('--root',choices=['bf16','zip','r12'],default='bf16')
     p.add_argument('--methods',nargs='+',default=['c4','ans'])
     p.add_argument('--groups',type=int,nargs='+',choices=(1,2,3,4,5,8),default=[1,2,4])
@@ -45,17 +46,41 @@ def bench_options(argv=None):
     p.add_argument('--samples',type=int,default=31)
     p.add_argument('--seed',type=int,default=1221)
     p.add_argument('--counters',action='store_true',help='Emit NVTX-labelled launches instead of timings')
-    p.add_argument('--controls',action='store_true',help='Also run separate decode + cuBLAS and per-model launches')
+    p.add_argument('--controls',action='store_true',
+                   help='Add comparison kernels. With --joint, use prior shared, per-variant and Direct12 paths')
     comparison=p.add_mutually_exclusive_group()
+    comparison.add_argument('--joint', action='store_true',
+                            help='Time one Direct12 + four U8S variants in a single buffer')
     comparison.add_argument('--matched', action='store_true',
                             help='Add the same-input BF16-root, legacy R12 and Direct12 controls')
     comparison.add_argument('--standalone', action='store_true',
                             help='Time lossless weight export against BF16 device copies')
     p.add_argument('--workers',type=int,default=4)
     a=p.parse_args(argv)
+    if a.cases is None:
+        a.cases=['01234:1' if a.joint else '1234:1']
     from widths import BY_NAME
     if 3 in a.groups and (not a.prefetch or a.root!='r12' or set(a.methods)-{'zip'}!={'u8s'}):
         p.error('Group size three requires --root r12 --methods u8s --prefetch')
+    if a.joint:
+        from joint import plan
+        from layers import expected_shapes, projection_shape
+        from metrics import case
+        layer = LAYERS[a.family][0] if a.layer is None else a.layer
+        try:
+            n, d = projection_shape(expected_shapes(a.family), layer, a.projection)
+        except KeyError:
+            p.error(f'Invalid layer {layer} for {a.family}')
+        if (a.root!='r12' or a.methods!=['u8s'] or a.wg or d not in (4096,12288,14336)
+                or a.tile_n!=16 or a.prefetch or a.pack_x or a.block):
+            p.error('Use --joint --root r12 --methods u8s with no other kernel flags')
+        if len(set(a.cases)) != len(a.cases):
+            p.error('Duplicate joint case')
+        for selection in a.cases:
+            try:
+                plan(n,*case(selection))
+            except ValueError as exc:
+                p.error(str(exc))
     if a.matched or a.standalone:
         from metrics import case
         warp = a.prefetch and a.pack_x and not a.wg and a.tile_n==16

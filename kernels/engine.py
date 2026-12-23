@@ -136,6 +136,11 @@ class Packed:
                        unroll=unroll,pack_x=pack_x,block=block,root_code=self.root_code,
                        tile_n=tile_n,prefetch=prefetch,wg=wg)
 
+    def joint(self):
+        """Offline conversion for four fixed U8S variants with a shared Direct12 base."""
+        from joint import Joint
+        return Joint(self)
+
     def prepare_decode(self, x, out=None, *, schedule='auto'):
         """Prepare a reusable projection. Use generic to replay the width.so baseline.
 
@@ -191,6 +196,7 @@ class Packed:
 
 class Engine:
     def __init__(self, build=Path('build'), order=0):
+        self.build=Path(build).resolve()
         self.order=order
         self.device=torch.device('cuda',torch.cuda.current_device())
         self.packer=Packer(build/'pack.so')

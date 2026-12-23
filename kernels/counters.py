@@ -14,7 +14,7 @@ SM='sm__throughput.avg.pct_of_peak_sustained_elapsed'
 METRICS=','.join((READ,WRITE,TIME,DRAM,SM))
 
 
-def aggregate(records,source):
+def aggregate(records,source,*,include_duration=False):
     # ncu 2023.1 includes status/warning lines in the same --log-file.
     # Keep the unmodified report alongside this derived per-projection view.
     reader=csv.DictReader(line for line in source if not line.startswith('=='))
@@ -51,6 +51,9 @@ def aggregate(records,source):
         if not launches:
             joined.append(dict(r,kernels=0,dram_read=None,dram_write=None,
                                dram_pct=None,sm_pct=None))
+            if include_duration:
+                joined[-1]['profile_ns']=None
+                joined[-1]['reductions']=0
             continue
         time=sum(z[TIME] for z in launches)
         def weighted(key):
@@ -59,6 +62,10 @@ def aggregate(records,source):
                            dram_read=sum(int(z[READ]) for z in launches),
                            dram_write=sum(int(z[WRITE]) for z in launches),
                            dram_pct=weighted(DRAM),sm_pct=weighted(SM)))
+        if include_duration:
+            joined[-1]['profile_ns']=time
+            # Small cuBLAS projections may launch a second kernel per model.
+            joined[-1]['reductions']=sum('splitKreduce_kernel' in z['Kernel Name'] for z in launches)
     return joined
 
 
